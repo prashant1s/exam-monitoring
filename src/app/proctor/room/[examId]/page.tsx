@@ -36,6 +36,7 @@ interface SessionEvent {
   type: EventType;
   severity: Severity;
   at: string;
+  meta?: Record<string, unknown> | null;
 }
 
 interface SessionRow {
@@ -53,6 +54,7 @@ interface AlertRow {
   type: EventType;
   severity: Severity;
   at: string;
+  meta?: Record<string, unknown> | null;
 }
 
 type RealtimeState = "connecting" | "connected" | "disconnected" | "error";
@@ -214,7 +216,7 @@ export default function ProctorRoomPage({ params }: { params: Promise<{ examId: 
         };
         const handleCandidateEvent = ({ sessionId, event }: {
           sessionId: string;
-          event: { type: EventType; severity: Severity; at: string };
+          event: { type: EventType; severity: Severity; at: string; meta?: Record<string, unknown> };
         }) => {
           const applyEvent = () => {
             setTiles((previous) => {
@@ -241,6 +243,7 @@ export default function ProctorRoomPage({ params }: { params: Promise<{ examId: 
               type: event.type,
               severity: event.severity,
               at: event.at,
+              meta: event.meta,
             }, ...previous].slice(0, 200));
           };
           if (sessionNamesRef.current[sessionId]) applyEvent();
@@ -461,7 +464,7 @@ export default function ProctorRoomPage({ params }: { params: Promise<{ examId: 
           )}
         </section>
 
-        <aside className="overflow-hidden rounded-[var(--radius-lg)] border border-neutral-200/80 bg-white shadow-[var(--shadow-card)] lg:sticky lg:top-5 lg:max-h-[calc(100vh-7rem)]">
+        <aside className="order-first overflow-hidden rounded-[var(--radius-lg)] border border-neutral-200/80 bg-white shadow-[var(--shadow-card)] lg:order-none lg:sticky lg:top-5 lg:max-h-[calc(100vh-7rem)]">
           <div className="flex items-center justify-between gap-3 border-b border-neutral-100 px-4 py-4">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-bold text-neutral-900"><BellRing className="h-4 w-4 text-accent" />Alert feed</h2>
@@ -481,7 +484,7 @@ export default function ProctorRoomPage({ params }: { params: Promise<{ examId: 
               <option value="INFO">Info</option>
             </select>
           </div>
-          <div className="max-h-[32rem] overflow-y-auto p-3 lg:max-h-[calc(100vh-12rem)]">
+          <div className="max-h-[24rem] overflow-y-auto p-3 sm:max-h-[32rem] lg:max-h-[calc(100vh-12rem)]" aria-live="polite">
             {filteredAlerts.length > 0 ? (
               <div className="space-y-2">
                 {filteredAlerts.map((alert) => (
@@ -495,6 +498,7 @@ export default function ProctorRoomPage({ params }: { params: Promise<{ examId: 
                       <Badge variant={severityToBadgeVariant(alert.severity)}>{alert.severity}</Badge>
                     </div>
                     <p className="mt-1.5 text-xs font-medium text-neutral-600">{formatEventType(alert.type)}</p>
+                    {describeAlert(alert) && <p className="mt-1 text-[11px] text-neutral-500">{describeAlert(alert)}</p>}
                     <p className="mt-1 text-[10px] text-neutral-400">{new Date(alert.at).toLocaleString()}</p>
                   </button>
                 ))}
@@ -538,4 +542,19 @@ function Notice({ children, tone, onDismiss }: { children: React.ReactNode; tone
 
 function formatEventType(type: string) {
   return type.split("_").map((word) => word.charAt(0) + word.slice(1).toLowerCase()).join(" ");
+}
+
+function describeAlert(alert: AlertRow) {
+  if (alert.type === "MULTIPLE_DEVICES") {
+    const count = Number(alert.meta?.activeDeviceCount);
+    return Number.isFinite(count) && count > 1 ? `${count} devices are active` : "More than one device is active";
+  }
+  if (alert.type === "MOBILE_DEVICE") {
+    const platform = typeof alert.meta?.platform === "string" ? alert.meta.platform : "";
+    return platform && platform !== "Unknown" ? `Mobile platform: ${platform}` : "Exam opened on a mobile device";
+  }
+  if (alert.type === "PHONE_DETECTED") {
+    return "Phone visible in the candidate camera";
+  }
+  return null;
 }

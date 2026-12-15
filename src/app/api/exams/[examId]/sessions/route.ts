@@ -15,7 +15,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ examId:
         events: {
           orderBy: { at: "desc" },
           take: 20,
-          select: { id: true, type: true, severity: true, at: true },
+          select: { id: true, type: true, severity: true, at: true, meta: true },
         },
       },
       orderBy: { startedAt: "asc" },

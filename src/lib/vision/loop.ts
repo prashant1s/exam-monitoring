@@ -27,7 +27,7 @@ export async function initVision(): Promise<VisionModels> {
   return { face, objects };
 }
 
-export function analyze(video: HTMLVideoElement, models: VisionModels, emit: EmitFn) {
+export async function analyze(video: HTMLVideoElement, models: VisionModels, emit: EmitFn) {
   if (video.readyState < 2) return;
   const now = performance.now();
 
@@ -42,12 +42,15 @@ export function analyze(video: HTMLVideoElement, models: VisionModels, emit: Emi
     emit("LOOKING_AWAY", "MEDIUM");
   }
 
-  models.objects.detect(video).then((preds) => {
+  try {
+    const preds = await models.objects.detect(video);
     for (const p of preds) {
       if (p.score < 0.6) continue;
       if (p.class === "cell phone") emit("PHONE_DETECTED", "CRITICAL", { confidence: p.score });
       if (p.class === "book") emit("BOOK_DETECTED", "HIGH", { confidence: p.score });
       if (p.class === "laptop") emit("PHONE_DETECTED", "MEDIUM", { confidence: p.score, note: "laptop" });
     }
-  }).catch(() => {});
+  } catch {
+    // A failed inference should not stop face monitoring or the next object-detection pass.
+  }
 }

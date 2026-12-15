@@ -5,10 +5,13 @@ import { initVision, analyze, type VisionModels } from "@/lib/vision/loop";
 import type { EmitFn } from "@/lib/integrity/useProctorGuards";
 
 const ANALYZE_INTERVAL_MS = 200; // ~5fps
+const ALERT_COOLDOWN_MS = 5000;
 
 export function useVisionLoop(videoRef: RefObject<HTMLVideoElement | null>, enabled: boolean, emit: EmitFn) {
   const [ready, setReady] = useState(false);
   const modelsRef = useRef<VisionModels | null>(null);
+  const analyzingRef = useRef(false);
+  const lastAlertAtRef = useRef(new Map<string, number>());
   const emitRef = useRef(emit);
   useEffect(() => {
     emitRef.current = emit;
@@ -33,7 +36,18 @@ export function useVisionLoop(videoRef: RefObject<HTMLVideoElement | null>, enab
     if (!enabled || !ready) return;
     const interval = setInterval(() => {
       const video = videoRef.current;
-      if (video && modelsRef.current) analyze(video, modelsRef.current, (t, s, m) => emitRef.current(t, s, m));
+      if (!video || !modelsRef.current || analyzingRef.current) return;
+
+      analyzingRef.current = true;
+      void analyze(video, modelsRef.current, (type, severity, meta) => {
+        const now = Date.now();
+        const lastAlertAt = lastAlertAtRef.current.get(type) ?? 0;
+        if (now - lastAlertAt < ALERT_COOLDOWN_MS) return;
+        lastAlertAtRef.current.set(type, now);
+        emitRef.current(type, severity, meta);
+      }).finally(() => {
+        analyzingRef.current = false;
+      });
     }, ANALYZE_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [enabled, ready, videoRef]);

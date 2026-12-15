@@ -65,11 +65,12 @@ export function useProctorGuards(sessionId: string, emit: EmitFn, cfg: ExamSetti
       }
     }, 3000);
 
-    const checkMonitors = async () => {
+    const checkMonitors = () => {
       const scr = screen as Screen & { isExtended?: boolean };
       if (scr.isExtended) safeEmit("MULTIPLE_MONITORS", "HIGH");
     };
     checkMonitors();
+    const monitorInterval = window.setInterval(checkMonitors, 3000);
 
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("blur", onBlur);
@@ -91,7 +92,8 @@ export function useProctorGuards(sessionId: string, emit: EmitFn, cfg: ExamSetti
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("resize", onResize);
-      if (devtoolsInterval) clearInterval(devtoolsInterval);
+      window.clearInterval(devtoolsInterval);
+      window.clearInterval(monitorInterval);
     };
   }, [sessionId, cfg.requireFullscreen, cfg.blockCopyPaste]);
 }

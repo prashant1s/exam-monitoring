@@ -3,7 +3,7 @@ import { createServer } from "http";
 import { Server, type Socket } from "socket.io";
 import { prisma } from "../../src/lib/prisma";
 import { monitorEventSchema } from "../../src/lib/events";
-import type { ClientToServerEvents, ServerToClientEvents } from "../../src/lib/events";
+import type { ClientToServerEvents, EventType, ServerToClientEvents, Severity } from "../../src/lib/events";
 import { socketAuthMiddleware } from "./auth";
 import { bufferEvent, startPersistLoop, flushNow } from "./persist";
 import { examRoom, sessionRoom } from "./rooms";
@@ -31,6 +31,14 @@ const RATE_LIMIT_WINDOW_MS = 5000;
 const rateBuckets = new Map<string, { count: number; windowStart: number }>();
 const candidateSessionsBySocket = new Map<string, Set<string>>();
 const candidateSocketsBySession = new Map<string, Set<string>>();
+const candidateDevicesBySocket = new Map<string, Map<string, ClientDevice>>();
+const mobileAlertsBySession = new Map<string, Set<string>>();
+
+interface ClientDevice {
+  id: string;
+  isMobile: boolean;
+  platform: string;
+}
 
 function isRateLimited(socketId: string) {
   const now = Date.now();
@@ -47,19 +55,71 @@ function isStaff(role: string) {
   return role === "PROCTOR" || role === "ADMIN";
 }
 
-function trackCandidatePresence(socketId: string, sessionId: string) {
+function getClientDevice(socket: Socket<ClientToServerEvents, ServerToClientEvents>): ClientDevice {
+  const supplied = socket.handshake.auth?.device as Partial<ClientDevice> | undefined;
+  const userAgent = socket.handshake.headers["user-agent"] ?? "";
+  const suppliedId = typeof supplied?.id === "string" ? supplied.id.trim().slice(0, 128) : "";
+
+  return {
+    id: suppliedId || `connection-${socket.id}`,
+    isMobile: supplied?.isMobile === true
+      || /Android|iPhone|iPad|iPod|IEMobile|Opera Mini|Mobile/i.test(userAgent),
+    platform: typeof supplied?.platform === "string" && supplied.platform.trim()
+      ? supplied.platform.trim().slice(0, 80)
+      : "Unknown",
+  };
+}
+
+function activeDeviceCount(sessionId: string) {
+  const deviceIds = new Set<string>();
+  for (const socketId of candidateSocketsBySession.get(sessionId) ?? []) {
+    const device = candidateDevicesBySocket.get(socketId)?.get(sessionId);
+    if (device) deviceIds.add(device.id);
+  }
+  return deviceIds.size;
+}
+
+function trackCandidatePresence(socketId: string, sessionId: string, device: ClientDevice) {
   const socketSessions = candidateSessionsBySocket.get(socketId) ?? new Set<string>();
+  if (socketSessions.has(sessionId)) {
+    return { deviceAdded: false, activeDevices: activeDeviceCount(sessionId) };
+  }
+
+  const activeDevicesBefore = activeDeviceCount(sessionId);
   socketSessions.add(sessionId);
   candidateSessionsBySocket.set(socketId, socketSessions);
+
+  const socketDevices = candidateDevicesBySocket.get(socketId) ?? new Map<string, ClientDevice>();
+  socketDevices.set(sessionId, device);
+  candidateDevicesBySocket.set(socketId, socketDevices);
 
   const sessionSockets = candidateSocketsBySession.get(sessionId) ?? new Set<string>();
   sessionSockets.add(socketId);
   candidateSocketsBySession.set(sessionId, sessionSockets);
+
+  const activeDevices = activeDeviceCount(sessionId);
+  return { deviceAdded: activeDevices > activeDevicesBefore, activeDevices };
+}
+
+function publishCandidateAlert(
+  sessionId: string,
+  examId: string,
+  type: EventType,
+  severity: Severity,
+  meta?: Record<string, unknown>
+) {
+  const at = new Date().toISOString();
+  bufferEvent({ sessionId, type, severity, meta });
+  io.to(examRoom(examId)).emit("room:candidate_event", {
+    sessionId,
+    event: { type, severity, at, meta },
+  });
 }
 
 async function clearCandidatePresence(socketId: string) {
   const sessions = candidateSessionsBySocket.get(socketId);
   candidateSessionsBySocket.delete(socketId);
+  candidateDevicesBySocket.delete(socketId);
   if (!sessions) return;
 
   for (const sessionId of sessions) {
@@ -116,8 +176,24 @@ io.on("connection", (socket: Socket<ClientToServerEvents, ServerToClientEvents>)
       await socket.join(examRoom(session.examId));
 
       if (isOwner) {
-        trackCandidatePresence(socket.id, sessionId);
+        const device = getClientDevice(socket);
+        const presence = trackCandidatePresence(socket.id, sessionId, device);
         io.to(examRoom(session.examId)).emit("room:presence", { sessionId, online: true });
+
+        const alertedMobileDevices = mobileAlertsBySession.get(sessionId) ?? new Set<string>();
+        if (device.isMobile && !alertedMobileDevices.has(device.id)) {
+          alertedMobileDevices.add(device.id);
+          mobileAlertsBySession.set(sessionId, alertedMobileDevices);
+          publishCandidateAlert(sessionId, session.examId, "MOBILE_DEVICE", "HIGH", {
+            platform: device.platform,
+          });
+        }
+
+        if (presence.deviceAdded && presence.activeDevices > 1) {
+          publishCandidateAlert(sessionId, session.examId, "MULTIPLE_DEVICES", "CRITICAL", {
+            activeDeviceCount: presence.activeDevices,
+          });
+        }
       }
     } catch (error) {
       console.error("[realtime] failed to join session room", error);
